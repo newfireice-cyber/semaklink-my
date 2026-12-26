@@ -56,6 +56,46 @@ describe("rate-limit client key", () => {
     assert.equal(clientKey(req({ "x-forwarded-for": "1.1.1.1, 203.0.113.40:51234" })), "203.0.113.40");
   });
 
+  it("skips configured trusted proxy hops in multi-proxy X-Forwarded-For chains", () => {
+    const headers = { "x-forwarded-for": "spoof-ip, 203.0.113.9, 10.0.0.5" };
+    assert.equal(clientKey(req(headers), { trustedProxyHops: 2 }), "203.0.113.9");
+    assert.equal(
+      clientKey(req({ "x-forwarded-for": "other-spoof, 198.51.100.4, 10.0.0.5" }), {
+        trustedProxyHops: 2,
+      }),
+      "198.51.100.4",
+    );
+    // Clamps to first entry when fewer hops exist than configured trusted proxies.
+    assert.equal(
+      clientKey(req({ "x-forwarded-for": "203.0.113.9" }), { trustedProxyHops: 3 }),
+      "203.0.113.9",
+    );
+  });
+
+  it("reads TRUSTED_PROXY_HOPS from the environment and ignores invalid values", () => {
+    const prev = process.env.TRUSTED_PROXY_HOPS;
+    try {
+      process.env.TRUSTED_PROXY_HOPS = "2";
+      assert.equal(
+        clientKey(req({ "x-forwarded-for": "1.2.3.4, 203.0.113.77, 10.0.0.2" })),
+        "203.0.113.77",
+      );
+      process.env.TRUSTED_PROXY_HOPS = "0";
+      assert.equal(
+        clientKey(req({ "x-forwarded-for": "1.2.3.4, 203.0.113.77" })),
+        "203.0.113.77",
+      );
+      process.env.TRUSTED_PROXY_HOPS = "invalid";
+      assert.equal(
+        clientKey(req({ "x-forwarded-for": "1.2.3.4, 203.0.113.77" })),
+        "203.0.113.77",
+      );
+    } finally {
+      if (prev === undefined) delete process.env.TRUSTED_PROXY_HOPS;
+      else process.env.TRUSTED_PROXY_HOPS = prev;
+    }
+  });
+
   it("still limits a client that rotates the leftmost forwarded value", () => {
     resetRateLimitBuckets();
     let blocked = 0;

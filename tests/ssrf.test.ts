@@ -108,6 +108,22 @@ describe("SSRF protection", () => {
     }
   });
 
+  it("blocks NAT64 local-use prefix 64:ff9b:1::/48 and private well-known NAT64", () => {
+    for (const ip of [
+      "64:ff9b:1::1",
+      "64:ff9b:1::127.0.0.1",
+      "64:ff9b:1::8.8.8.8",
+      "64:ff9b:1:abcd::1",
+      "64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
+      "64:ff9b::127.0.0.1",
+      "64:ff9b::169.254.169.254",
+    ]) {
+      assert.equal(isPrivateOrReservedIp(ip), true, ip);
+    }
+    assert.equal(isPrivateOrReservedIp("64:ff9b::8.8.8.8"), false);
+    assert.throws(() => assertPublicHttpUrl(new URL("http://[64:ff9b:1::1]/")), SsrfError);
+  });
+
   it("rejects link-local IPv6 literal URLs before fetch", () => {
     assert.throws(() => assertPublicHttpUrl(new URL("http://[fe90::1]/")), SsrfError);
     assert.throws(() => assertPublicHttpUrl(new URL("http://[febf::1]/")), SsrfError);

@@ -68,24 +68,43 @@ function cleanAddress(raw: string | null | undefined): string | null {
   return value || null;
 }
 
+function parseTrustedProxyHops(override?: number): number {
+  if (override !== undefined) {
+    return Number.isInteger(override) && override >= 1 ? override : 1;
+  }
+  const raw = process.env.TRUSTED_PROXY_HOPS?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return 1;
+  const parsed = Number.parseInt(raw, 10);
+  return parsed >= 1 ? parsed : 1;
+}
+
 /**
  * Derives the rate-limit key for a request.
  *
- * The leftmost X-Forwarded-For entry is supplied by the caller and can be
- * changed on every request, so it is never used. When a reverse proxy appends
- * the address it observed, that address is the rightmost entry. Single-address
- * proxy headers (X-Real-IP, CF-Connecting-IP) are used only when no
- * X-Forwarded-For chain is present.
+ * The leftmost X-Forwarded-For entry can be supplied by the caller and rotated
+ * on every request, so it is never trusted directly. Counting from the right,
+ * `trustedProxyHops` (or `TRUSTED_PROXY_HOPS`, default 1) specifies how many
+ * trusted forwarding proxies append to X-Forwarded-For: 1 selects the rightmost
+ * entry (single reverse proxy), 2 skips one internal proxy hop to reach the
+ * client IP appended by the outer proxy, and so on. Single-address proxy
+ * headers (X-Real-IP, CF-Connecting-IP) are used only when no X-Forwarded-For
+ * chain is present.
  */
-export function clientKey(request: Request): string {
+export function clientKey(
+  request: Request,
+  options?: { trustedProxyHops?: number },
+): string {
   const forwarded = request.headers.get("x-forwarded-for");
   if (forwarded) {
     const hops = forwarded
       .split(",")
       .map((part) => cleanAddress(part))
       .filter((part): part is string => part !== null);
-    const nearest = hops.at(-1);
-    if (nearest) return nearest;
+    if (hops.length > 0) {
+      const trustedHops = parseTrustedProxyHops(options?.trustedProxyHops);
+      const clientIndex = Math.max(0, hops.length - trustedHops);
+      return hops[clientIndex];
+    }
   }
   const realIp = cleanAddress(request.headers.get("x-real-ip"));
   if (realIp) return realIp;

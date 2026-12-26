@@ -124,6 +124,10 @@ function isPrivateOrReservedIpv6(text: string): boolean {
   if (h[0] === 0x64 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
     return isPrivateOrReservedIp(hextetsToIpv4(h[6], h[7]));
   }
+  // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215) is reserved for local-use translation.
+  if (h[0] === 0x64 && h[1] === 0xff9b && h[2] === 1) {
+    return true;
+  }
 
   // Unique local fc00::/7
   if ((h[0] & 0xfe00) === 0xfc00) return true;
