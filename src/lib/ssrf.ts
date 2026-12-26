@@ -50,6 +50,93 @@ function inCidr(ipInt: number, base: string, bits: number): boolean {
   return (ipInt & mask) === (baseInt & mask);
 }
 
+/**
+ * Expands an IPv6 literal (compressed, uppercase, zone id, embedded IPv4 tail)
+ * into its eight 16-bit hextets. Returns null when the text is not valid IPv6.
+ */
+function parseIpv6Hextets(input: string): number[] | null {
+  let text = input.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const zone = text.indexOf("%");
+  if (zone !== -1) text = text.slice(0, zone);
+  if (!text.includes(":") || !/^[0-9a-f:.]+$/.test(text)) return null;
+
+  // Embedded IPv4 tail, e.g. ::ffff:192.168.0.1
+  const lastColon = text.lastIndexOf(":");
+  const tail = text.slice(lastColon + 1);
+  if (tail.includes(".")) {
+    const v4 = ipv4ToInt(tail);
+    if (v4 === null) return null;
+    const hi = ((v4 >>> 16) & 0xffff).toString(16);
+    const lo = (v4 & 0xffff).toString(16);
+    text = `${text.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+
+  const parseGroups = (part: string): number[] | null => {
+    if (part === "") return [];
+    const groups: number[] = [];
+    for (const group of part.split(":")) {
+      if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+      groups.push(Number.parseInt(group, 16));
+    }
+    return groups;
+  };
+
+  const head = parseGroups(halves[0]);
+  if (head === null) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+
+  const rest = parseGroups(halves[1]);
+  if (rest === null) return null;
+  const missing = 8 - head.length - rest.length;
+  if (missing < 1) return null;
+  return [...head, ...new Array<number>(missing).fill(0), ...rest];
+}
+
+function hextetsToIpv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+}
+
+function isPrivateOrReservedIpv6(text: string): boolean {
+  const h = parseIpv6Hextets(text);
+  // Not a valid IPv6 literal: keep the previous behaviour and do not classify it.
+  if (h === null) return false;
+
+  const firstFiveZero = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
+
+  // :: (unspecified) and ::1 (loopback)
+  if (firstFiveZero && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) {
+    return true;
+  }
+
+  // IPv4-mapped (::ffff:0:0/96) and deprecated IPv4-compatible (::/96) forms:
+  // judge the embedded IPv4 address.
+  if (firstFiveZero && (h[5] === 0xffff || h[5] === 0)) {
+    return isPrivateOrReservedIp(hextetsToIpv4(h[6], h[7]));
+  }
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+    return isPrivateOrReservedIp(hextetsToIpv4(h[6], h[7]));
+  }
+
+  // NAT64 well-known prefix 64:ff9b::/96 embeds an IPv4 address.
+  if (h[0] === 0x64 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+    return isPrivateOrReservedIp(hextetsToIpv4(h[6], h[7]));
+  }
+
+  // Unique local fc00::/7
+  if ((h[0] & 0xfe00) === 0xfc00) return true;
+  // Link-local fe80::/10 (fe80:: through febf:ffff:...:ffff)
+  if ((h[0] & 0xffc0) === 0xfe80) return true;
+  // Multicast ff00::/8
+  if ((h[0] & 0xff00) === 0xff00) return true;
+  // Discard-only 100::/64
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true;
+
+  return false;
+}
+
 export function isBenchmarkIp(ip: string): boolean {
   const ipInt = ipv4ToInt(ip.trim());
   return ipInt !== null && inCidr(ipInt, "198.18.0.0", 15);
@@ -59,27 +146,7 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   const normalized = ip.trim().toLowerCase().replace(/^\[|\]$/g, "");
 
   if (normalized.includes(":")) {
-    if (
-      normalized === "::1" ||
-      normalized === "::" ||
-      normalized === "0:0:0:0:0:0:0:1" ||
-      normalized === "0:0:0:0:0:0:0:0"
-    ) {
-      return true;
-    }
-    if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
-    if (normalized.startsWith("fe80:")) return true;
-    if (normalized.startsWith("ff")) return true;
-    const mapped = normalized.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
-    if (mapped) return isPrivateOrReservedIp(mapped[1]);
-    const mappedHex = normalized.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-    if (mappedHex) {
-      const hi = Number.parseInt(mappedHex[1], 16);
-      const lo = Number.parseInt(mappedHex[2], 16);
-      const ipv4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
-      return isPrivateOrReservedIp(ipv4);
-    }
-    return false;
+    return isPrivateOrReservedIpv6(normalized);
   }
 
   const ipInt = ipv4ToInt(normalized);

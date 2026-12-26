@@ -55,4 +55,63 @@ describe("SSRF protection", () => {
     );
     assert.doesNotThrow(() => assertPublicHttpUrl(new URL("https://www.maybank2u.com.my")));
   });
+
+  it("blocks the full IPv6 link-local range fe80::/10", () => {
+    for (const ip of [
+      "fe80::1",
+      "fe81::1",
+      "fe90::1",
+      "fea0::1",
+      "febf::1",
+      "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "FE90::1",
+      "FEBF::ABCD",
+      "fe90::1%eth0",
+      "FEA0::1%25eth0",
+      "[febf::1]",
+      "fe80:0:0:0:0:0:0:1",
+      "fe9f:1234::abcd",
+    ]) {
+      assert.equal(isPrivateOrReservedIp(ip), true, ip);
+    }
+  });
+
+  it("allows public IPv6 addresses outside the link-local range", () => {
+    for (const ip of [
+      "2606:4700:4700::1111",
+      "2001:4860:4860::8888",
+      "fe7f::1",
+      "fec0::1",
+      "2001:db8::1",
+      "::ffff:8.8.8.8",
+    ]) {
+      assert.equal(isPrivateOrReservedIp(ip), false, ip);
+    }
+  });
+
+  it("blocks IPv6 loopback, unspecified, unique-local, and multicast", () => {
+    for (const ip of ["::1", "::", "0:0:0:0:0:0:0:1", "fc00::1", "fd12:3456::1", "ff02::1"]) {
+      assert.equal(isPrivateOrReservedIp(ip), true, ip);
+    }
+  });
+
+  it("judges IPv4-mapped IPv6 addresses by the embedded IPv4 address", () => {
+    for (const ip of [
+      "::ffff:127.0.0.1",
+      "::ffff:7f00:1",
+      "0:0:0:0:0:ffff:7f00:1",
+      "0:0:0:0:0:ffff:127.0.0.1",
+      "::ffff:169.254.169.254",
+      "::FFFF:10.0.0.1",
+    ]) {
+      assert.equal(isPrivateOrReservedIp(ip), true, ip);
+    }
+  });
+
+  it("rejects link-local IPv6 literal URLs before fetch", () => {
+    assert.throws(() => assertPublicHttpUrl(new URL("http://[fe90::1]/")), SsrfError);
+    assert.throws(() => assertPublicHttpUrl(new URL("http://[febf::1]/")), SsrfError);
+    assert.throws(() => assertPublicHttpUrl(new URL("https://[FEA0::1]/")), SsrfError);
+    assert.doesNotThrow(() => assertPublicHttpUrl(new URL("https://[2606:4700:4700::1111]/")));
+  });
 });
